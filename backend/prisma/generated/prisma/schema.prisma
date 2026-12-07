@@ -1,0 +1,530 @@
+// prisma/schema.prisma
+// Database schema for Phase 1: Users, Roles, Organizer KYC & Bank Info,
+// Platform Settings (5% default fee + min payouts), and Audit Logs.
+
+generator client {
+  provider     = "prisma-client-js" // [UPDATE] the default "prisma-client" returns a ts files, so use "prisma-client-js"
+  output       = "./generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Roles supported across the platform.
+// Users can have multiple roles (e.g., ATTENDEE + AFFILIATE + ORGANIZER).
+enum Role {
+  ATTENDEE
+  AFFILIATE
+  ORGANIZER
+  SUPER_ADMIN
+}
+
+// Verification status for event organizers requesting early/anytime payouts.
+enum KycStatus {
+  UNSUBMITTED
+  PENDING_REVIEW
+  VERIFIED
+  REJECTED
+}
+
+model User {
+  id           String  @id @default(cuid())
+  fullName     String  @map("full_name")
+  email        String  @unique
+  phone        String? @unique // Normalized E.164 format e.g. +2348012345678
+  passwordHash String  @map("password_hash")
+  avatarUrl    String? @map("avatar_url")
+
+  // Array of roles assigned to this user account
+  roles Role[] @default([ATTENDEE])
+
+  // Orders placed while logged in (null for guest checkout)
+  orders Order[]
+
+  // Affiliate commissions earned by this user
+  affiliateEarnings AffiliateEarning[]
+
+  affiliateLinks   AffiliateLink[]
+  affiliatePayouts AffiliatePayout[]
+
+  // Super Admin can disable fraudulent/abusive users immediately.
+  // Auth middleware checks this on every request.
+  isActive       Boolean   @default(true) @map("is_active")
+  disabledAt     DateTime? @map("disabled_at")
+  disabledReason String?   @map("disabled_reason")
+
+  // Token version lets us invalidate existing refresh/access sessions when needed
+  tokenVersion Int @default(0) @map("token_version")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Optional organizer profile if user organizes events
+  organizerProfile OrganizerProfile?
+
+  // Audit logs where this user was the target (e.g., disabled or verified)
+  targetedAuditLogs AuditLog[] @relation("AuditTargetUser")
+
+  // Audit logs where this user was the actor (e.g., Super Admin)
+  actedAuditLogs AuditLog[] @relation("AuditActorUser")
+
+  @@map("users")
+}
+
+model OrganizerProfile {
+  id     String @id @default(cuid())
+  userId String @unique @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Public organizer / brand details
+  brandName       String  @map("brand_name")
+  slug            String  @unique
+  bio             String?
+  logoUrl         String? @map("logo_url")
+  instagramHandle String? @map("instagram_handle")
+  xHandle         String? @map("x_handle")
+
+  // Back-relation to events created by this organizer
+  events Event[]
+
+  // KYC & compliance fields submitted by organizer
+  businessType   String? @map("business_type") // e.g., "INDIVIDUAL" | "REGISTERED_BUSINESS"
+  cacNumber      String? @map("cac_number") // Corporate Affairs Commission number (if registered)
+  idType         String? @map("id_type") // e.g., "NIN", "DRIVERS_LICENSE", "PASSPORT", "VOTERS_CARD"
+  idNumberMasked String? @map("id_number_masked")
+  kycDocumentUrl String? @map("kyc_document_url")
+
+  // Nigerian bank settlement details (resolved via Paystack)
+  bankName      String? @map("bank_name")
+  bankCode      String? @map("bank_code")
+  accountNumber String? @map("account_number") // 10-digit NUBAN
+  accountName   String? @map("account_name") // Verified legal bank account name
+  recipientCode String? @map("recipient_code") // Paystack transfer recipient code (RCP_...)
+
+  payouts Payout[]
+
+  // Manual verification gate controlled by Super Admin:
+  // Even if all fields above are submitted, isVerified stays false until Super Admin approves.
+  kycStatus       KycStatus @default(UNSUBMITTED) @map("kyc_status")
+  isVerified      Boolean   @default(false) @map("is_verified")
+  verifiedAt      DateTime? @map("verified_at")
+  verifiedById    String?   @map("verified_by_id")
+  rejectionReason String?   @map("rejection_reason")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("organizer_profiles")
+}
+
+// Singleton configuration table controlled by the Super Admin.
+// All monetary minimums are stored in KOBO (1 Naira = 100 Kobo) as BigInt/Int to avoid float bugs.
+model PlatformSettings {
+  id                     Int      @id @default(1) // Always row ID 1
+  platformFeePercent     Float    @default(5.0) @map("platform_fee_percent") // Default 5%
+  minOrganizerPayoutKobo BigInt   @default(500000) @map("min_organizer_payout_kobo") // Default ₦5,000 = 500,000 kobo
+  minAffiliatePayoutKobo BigInt   @default(200000) @map("min_affiliate_payout_kobo") // Default ₦2,000 = 200,000 kobo
+  escrowHoldHours        Int      @default(24) @map("escrow_hold_hours") // 24h after event ends for unverified organizers
+  verifiedPreEventCapPct Int      @default(70) @map("verified_pre_event_cap_pct") // Max % verified organizer can withdraw pre-event
+  updatedAt              DateTime @updatedAt @map("updated_at")
+  updatedById            String?  @map("updated_by_id")
+
+  @@map("platform_settings")
+}
+
+// Tracks important admin & security actions for accountability
+model AuditLog {
+  id      String @id @default(cuid())
+  action  String // e.g., "USER_DISABLED", "USER_ENABLED", "ORGANIZER_VERIFIED", "SETTINGS_UPDATED"
+  details Json?
+
+  actorId String? @map("actor_id")
+  actor   User?   @relation("AuditActorUser", fields: [actorId], references: [id], onDelete: SetNull)
+
+  targetUserId String? @map("target_user_id")
+  targetUser   User?   @relation("AuditTargetUser", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("audit_logs")
+}
+
+// Append these enums and models to prisma/schema.prisma
+// (Also add `events Event[]` to OrganizerProfile, and `orders Order[]`,
+// `affiliateEarnings AffiliateEarning[]` to User.)
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+  COMPLETED
+}
+
+enum FeeBearer {
+  BUYER
+  ORGANIZER
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  EXPIRED
+  CANCELLED
+  REFUNDED
+}
+
+enum TicketStatus {
+  VALID
+  CHECKED_IN
+  REVOKED
+  REFUNDED
+}
+
+enum EarningStatus {
+  PENDING_EVENT
+  AVAILABLE
+  WITHDRAWN
+  VOIDED
+}
+
+model Event {
+  id          String           @id @default(cuid())
+  organizerId String           @map("organizer_id")
+  organizer   OrganizerProfile @relation(fields: [organizerId], references: [id], onDelete: Cascade)
+
+  title       String
+  slug        String @unique
+  description String
+  category    String // e.g. "CONCERT", "COMEDY", "OWAMBE_GALA", "TECH", "NIGHTLIFE", "CHURCH_GOSPEL", "FESTIVAL"
+
+  // Cloudinary flyer / banner image
+  bannerUrl      String? @map("banner_url")
+  bannerPublicId String? @map("banner_public_id")
+
+  // Nigerian location details
+  state         String // e.g. "Lagos", "FCT Abuja", "Rivers", "Oyo", "Benue"
+  city          String // e.g. "Victoria Island", "Lekki", "Wuse II", "Makurdi"
+  venueName     String  @map("venue_name")
+  venueAddress  String  @map("venue_address")
+  googleMapsUrl String? @map("google_maps_url")
+
+  startTime DateTime @map("start_time")
+  endTime   DateTime @map("end_time")
+
+  status    EventStatus @default(PUBLISHED)
+  feeBearer FeeBearer   @default(BUYER) @map("fee_bearer")
+
+  // Per-event affiliate marketing configuration
+  affiliateEnabled       Boolean @default(false) @map("affiliate_enabled")
+  affiliateCommissionPct Float   @default(0) @map("affiliate_commission_pct") // e.g. 10.0 = 10% of ticket price
+
+  affiliateLinks AffiliateLink[]
+
+  // Usher Gate Mode PIN (6-digit code)
+  gatePin          String?   @map("gate_pin")
+  gatePinExpiresAt DateTime? @map("gate_pin_expires_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  ticketTiers       TicketTier[]
+  orders            Order[]
+  tickets           Ticket[]
+  affiliateEarnings AffiliateEarning[]
+
+  payouts    Payout[]
+  refundLogs RefundLog[]
+
+  @@index([state, city, startTime])
+  @@index([status])
+  @@map("events")
+}
+
+// Supports any Nigerian ticket tier: Early Bird, Regular, VIP, VVIP, Table for 5,
+// Table for 10, Cabana, Backstage Pass, Student Pass, Couples Pass, etc.
+model TicketTier {
+  id      String @id @default(cuid())
+  eventId String @map("event_id")
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  name         String // e.g. "Early Bird Single", "Regular", "VIP", "VVIP", "Table for 5", "Cabana (10 Guests)"
+  tierCategory String  @default("SINGLE") @map("tier_category") // "SINGLE", "GROUP_TABLE", "VIP_TABLE", "COUPLES", "BACKSTAGE", "FREE"
+  description  String?
+
+  // Price in KOBO (₦10,000 = 1000000n kobo; 0n for free events)
+  priceKobo BigInt @map("price_kobo")
+
+  // How many individuals one unit of this tier admits at the gate (1 for single, 2 for couple, 5 for Table of 5)
+  admitsCount Int @default(1) @map("admits_count")
+
+  // Inventory counts for atomic reservation locking
+  totalQuantity    Int @map("total_quantity")
+  soldQuantity     Int @default(0) @map("sold_quantity")
+  reservedQuantity Int @default(0) @map("reserved_quantity")
+  maxPerOrder      Int @default(10) @map("max_per_order")
+
+  salesStart DateTime? @map("sales_start")
+  salesEnd   DateTime? @map("sales_end")
+  isActive   Boolean   @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tickets Ticket[]
+
+  @@index([eventId])
+  @@map("ticket_tiers")
+}
+
+// Supports both authenticated users (userId set) and guest buyers (userId null).
+model Order {
+  id       String @id @default(cuid())
+  orderRef String @unique @map("order_ref") // e.g. ORD-NG-948210
+
+  // Nullable so non-registered guests can buy tickets seamlessly
+  userId String? @map("user_id")
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  eventId String @map("event_id")
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  // Buyer contact info (required even for guest checkout so tickets can be delivered)
+  buyerName  String @map("buyer_name")
+  buyerEmail String @map("buyer_email")
+  buyerPhone String @map("buyer_phone")
+
+  // Snapshot of selected items before payment completes:
+  // [{ ticketTierId, tierName, quantity, admitsCount, unitPriceKobo }]
+  itemsSnapshot Json @map("items_snapshot")
+
+  // Monetary breakdown in KOBO
+  ticketSubtotalKobo BigInt @map("ticket_subtotal_kobo")
+  platformFeePct     Float  @map("platform_fee_pct") // Snapshotted from PlatformSettings at checkout
+  platformFeeKobo    BigInt @map("platform_fee_kobo") // e.g. 5% of ticketSubtotalKobo
+  gatewayFeeKobo     BigInt @default(0) @map("gateway_fee_kobo")
+  affiliateFeeKobo   BigInt @default(0) @map("affiliate_fee_kobo")
+  organizerNetKobo   BigInt @default(0) @map("organizer_net_kobo")
+  totalPaidKobo      BigInt @map("total_paid_kobo")
+
+  // Affiliate referral code if bought via ?ref=code
+  affiliateCode   String? @map("affiliate_code")
+  affiliateUserId String? @map("affiliate_user_id")
+
+  // Payment gateway tracking
+  paymentGateway   String  @default("PAYSTACK") @map("payment_gateway")
+  paymentReference String? @unique @map("payment_reference")
+  paymentChannel   String? @map("payment_channel") // e.g. "bank_transfer", "card", "ussd"
+
+  status    OrderStatus @default(PENDING)
+  expiresAt DateTime    @map("expires_at")
+  paidAt    DateTime?   @map("paid_at")
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+
+  tickets          Ticket[]
+  affiliateEarning AffiliateEarning?
+
+  @@index([eventId, status])
+  @@index([buyerEmail])
+  @@map("orders")
+}
+
+// Individual QR / alphanumeric passes issued once Order is PAID
+model Ticket {
+  id      String @id @default(cuid())
+  orderId String @map("order_id")
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  eventId String @map("event_id")
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  ticketTierId String     @map("ticket_tier_id")
+  ticketTier   TicketTier @relation(fields: [ticketTierId], references: [id], onDelete: Restrict)
+
+  // Short human-readable code e.g. "NG-84K9-M7" (usher can type or attendee can read)
+  ticketCode String @unique @map("ticket_code")
+
+  // Signed payload string embedded inside QR code
+  qrPayload String @map("qr_payload")
+
+  holderName     String @map("holder_name")
+  admitsCount    Int    @default(1) @map("admits_count")
+  checkedInCount Int    @default(0) @map("checked_in_count")
+
+  status      TicketStatus     @default(VALID)
+  checkedInAt DateTime?        @map("checked_in_at")
+  checkedInBy String?          @map("checked_in_by") // Usher name or gate ID
+  checkinLogs GateCheckinLog[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([eventId])
+  @@index([orderId])
+  @@map("tickets")
+}
+
+model AffiliateEarning {
+  id          String @id @default(cuid())
+  affiliateId String @map("affiliate_id")
+  affiliate   User   @relation(fields: [affiliateId], references: [id], onDelete: Cascade)
+
+  eventId String @map("event_id")
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  orderId String @unique @map("order_id")
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  referralCode  String        @map("referral_code")
+  commissionPct Float         @map("commission_pct")
+  amountKobo    BigInt        @map("amount_kobo")
+  status        EarningStatus @default(PENDING_EVENT)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([affiliateId, status])
+  @@map("affiliate_earnings")
+}
+
+// Append this model to prisma/schema.prisma, and add `checkinLogs GateCheckinLog[]` to `Ticket`.
+
+model GateCheckinLog {
+  id       String  @id @default(cuid())
+  eventId  String  @map("event_id")
+  ticketId String? @map("ticket_id")
+  ticket   Ticket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+
+  // Recorded even if a forged or unknown code is scanned/entered at the gate
+  ticketCode String @map("ticket_code")
+  usherName  String @map("usher_name")
+  method     String // "QR_SCAN" | "MANUAL_CODE"
+
+  // How many guests were admitted in this check-in event
+  admittedQty Int @default(0) @map("admitted_qty")
+
+  // Outcome: "APPROVED", "ALREADY_CHECKED_IN", "CONFLICT_IGNORED", "INVALID_CODE", "EVENT_MISMATCH"
+  outcome String
+
+  // Client timestamp when the usher actually scanned/entered it (crucial for offline sync)
+  scannedAt DateTime @map("scanned_at")
+  syncedAt  DateTime @default(now()) @map("synced_at")
+
+  @@index([eventId, scannedAt])
+  @@index([ticketId])
+  @@map("gate_checkin_logs")
+}
+
+// Append these enums and models to prisma/schema.prisma
+// Also add `payouts Payout[]` to OrganizerProfile, and
+// `payouts Payout[]`, `refundLogs RefundLog[]` to Event.
+
+enum PayoutStatus {
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+  REJECTED
+}
+
+// Tracks payouts requested by or disbursed to Organizers (and later Affiliates)
+model Payout {
+  id          String           @id @default(cuid())
+  organizerId String           @map("organizer_id")
+  organizer   OrganizerProfile @relation(fields: [organizerId], references: [id], onDelete: Cascade)
+
+  eventId String @map("event_id")
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  // All monetary fields in KOBO (BigInt)
+  requestedAmountKobo BigInt @map("requested_amount_kobo")
+  transferFeeKobo     BigInt @default(0) @map("transfer_fee_kobo")
+  stampDutyKobo       BigInt @default(0) @map("stamp_duty_kobo") // ₦50 (5000 kobo) on transfers >= ₦10,000
+  netDisbursedKobo    BigInt @map("net_disbursed_kobo")
+
+  bankName          String  @map("bank_name")
+  accountNumber     String  @map("account_number")
+  accountName       String  @map("account_name")
+  transferReference String? @unique @map("transfer_reference")
+
+  status        PayoutStatus @default(PENDING)
+  failureReason String?      @map("failure_reason")
+  processedAt   DateTime?    @map("processed_at")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  @@index([organizerId, status])
+  @@index([eventId])
+  @@map("payouts")
+}
+
+// Tracks refunds issued when an event is cancelled
+model RefundLog {
+  id      String @id @default(cuid())
+  eventId String @map("event_id")
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  orderId    String @map("order_id")
+  orderRef   String @map("order_ref")
+  buyerEmail String @map("buyer_email")
+
+  // Original order total vs refund issued (deducting non-refundable gateway fee if policy applies)
+  originalPaidKobo   BigInt @map("original_paid_kobo")
+  feeDeductedKobo    BigInt @default(0) @map("fee_deducted_kobo")
+  refundedAmountKobo BigInt @map("refunded_amount_kobo")
+
+  gatewayReference String?  @map("gateway_reference")
+  status           String   @default("PROCESSED") // "PROCESSED" | "RECORDED_OFFLINE" | "FAILED"
+  notes            String?
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@index([eventId])
+  @@index([orderId])
+  @@map("refund_logs")
+}
+
+// Append these models to prisma/schema.prisma
+
+model AffiliateLink {
+  id          String @id @default(cuid())
+  affiliateId String @map("affiliate_id")
+  affiliate   User   @relation(fields: [affiliateId], references: [id], onDelete: Cascade)
+
+  eventId String @map("event_id")
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  // Unique shareable referral code e.g. "CHISOM-84K"
+  referralCode String   @unique @map("referral_code")
+  clicksCount  Int      @default(0) @map("clicks_count")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  // One affiliate link per (user, event) pair
+  @@unique([affiliateId, eventId])
+  @@index([eventId])
+  @@map("affiliate_links")
+}
+
+model AffiliatePayout {
+  id          String @id @default(cuid())
+  affiliateId String @map("affiliate_id")
+  affiliate   User   @relation(fields: [affiliateId], references: [id], onDelete: Cascade)
+
+  requestedAmountKobo BigInt @map("requested_amount_kobo")
+  transferFeeKobo     BigInt @default(0) @map("transfer_fee_kobo")
+  stampDutyKobo       BigInt @default(0) @map("stamp_duty_kobo")
+  netDisbursedKobo    BigInt @map("net_disbursed_kobo")
+
+  bankName          String  @map("bank_name")
+  accountNumber     String  @map("account_number")
+  accountName       String  @map("account_name")
+  transferReference String? @unique @map("transfer_reference")
+
+  status        PayoutStatus @default(PENDING)
+  failureReason String?      @map("failure_reason")
+  processedAt   DateTime?    @map("processed_at")
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  @@index([affiliateId, status])
+  @@map("affiliate_payouts")
+}

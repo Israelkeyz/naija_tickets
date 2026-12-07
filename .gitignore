@@ -1,0 +1,7 @@
+node_modules/
+.env*
+frontend/README.md
+notes.txt
+notes.frontend.txt
+explanationTexts.txt
+explanationTexts.frontend.txt
