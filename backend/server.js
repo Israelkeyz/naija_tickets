@@ -39,7 +39,7 @@ app.get("/", (req, res) => {
     {
       service: "NaijaTickets API",
       status: "UP",
-      healthEndpoint: "/api/health",
+      healthEndpoint: "/health",
       timestamp: new Date().toISOString(),
     },
     "NaijaTickets Backend API is running",
