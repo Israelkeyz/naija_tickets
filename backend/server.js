@@ -33,6 +33,19 @@ app.use(
 // 3. Attach custom res.ok(), res.created(), res.fail() methods
 app.use(responseHelpers);
 
+// Root welcome route (prevents 404 when opening the base backend URL in a browser)
+app.get("/", (req, res) => {
+  return res.ok(
+    {
+      service: "NaijaTickets API",
+      status: "UP",
+      healthEndpoint: "/api/health",
+      timestamp: new Date().toISOString(),
+    },
+    "NaijaTickets Backend API is running",
+  );
+});
+
 // 4. Health check route
 app.get("/health", (req, res) => {
   return res.ok(
