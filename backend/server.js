@@ -99,10 +99,13 @@ app.use((req, res, next) => {
 // 7. Global error handler (must be registered LAST)
 app.use(errorHandler);
 
-app.listen(envConfig.port, () => {
-  console.log(
-    `Server running on http://localhost:${envConfig.port} (${envConfig.nodeEnv})`,
-  );
-});
+// for deployment to vercel
+if (process.env.VERCEL !== "1") {
+  app.listen(envConfig.port, () => {
+    console.log(
+      `Server running on http://localhost:${envConfig.port} (${envConfig.nodeEnv})`,
+    );
+  });
+}
 
 export default app;
