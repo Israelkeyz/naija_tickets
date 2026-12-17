@@ -1,6 +1,5 @@
 node_modules/
-.env*
-frontend/README.md
+.env
 notes.txt
 notes.frontend.txt
 explanationTexts.txt
