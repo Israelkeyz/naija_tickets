@@ -176,6 +176,38 @@ npm run dev
 
 ---
 
+## App Screenshots
+
+### 1. Event Discovery & Ticket Tiers
+
+![Events and Ticket Tiers](docs/screenshots/01-events-and-tiers.png)
+
+### 2. Checkout & Order Flow
+
+![Checkout and Order Flow](docs/screenshots/02-checkout-and-order.png)
+
+### 3. Admin Views
+
+![Admin Dashboard](docs/screenshots/03-admin-dashboard.png)
+
+### 4. Organizer Tab
+
+![Organizer Tab](docs/screenshots/04-organizer-tab-flow.gif)
+
+### 5. Gate Check-In
+
+![Gate Check-In Flow](docs/screenshots/05-gate-checkin.png)
+
+### 6. Affiliate Dashboard
+
+![Affiliate Dashboard Tab](docs/screenshots/06-affiliate-dashboard.png)
+
+### 7. Attendee Tickets
+
+![Attendee Tickets](docs/screenshots/07-attendee-tickets.png)
+
+---
+
 ## Engineering Highlights & Challenges Solved
 
 ### 1. Concurrency-Safe Ticket Reservations & Idempotent Webhook Fulfillment
